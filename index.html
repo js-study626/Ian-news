@@ -60,6 +60,31 @@
   /* issue picker */
   .sectionbar{display:flex; align-items:center; justify-content:space-between; gap:8px; margin:2px 2px 8px;}
   .sectionbar h2{margin:0; font-size:13px; letter-spacing:.02em; color:var(--muted); font-weight:700;}
+  .weekbar{display:flex; align-items:center; gap:6px; margin:0 0 8px;}
+  .weekbar[hidden]{display:none;}
+  .weeknav{
+    flex:0 0 auto; width:44px; height:44px; padding:0; appearance:none;
+    border:1.5px solid var(--line); background:var(--card); color:var(--ink);
+    border-radius:12px; font:inherit; font-size:20px; font-weight:800; line-height:1;
+    display:flex; align-items:center; justify-content:center; cursor:pointer;
+    touch-action:manipulation;
+  }
+  .weeknav:active:not(:disabled){background:var(--gold-soft);}
+  .weeknav:disabled{opacity:.35; cursor:default;}
+  .weekpick{position:relative; flex:1 1 auto; min-width:0;}
+  .weekpick select{
+    display:block; width:100%; min-width:0; height:44px; appearance:none; -webkit-appearance:none;
+    border:1.5px solid var(--line); background:var(--card); color:var(--ink);
+    border-radius:12px; padding:0 34px 0 12px; font:inherit; font-size:13px; font-weight:800;
+    line-height:1.2; text-align:left; text-overflow:ellipsis; white-space:nowrap; overflow:hidden;
+    cursor:pointer; touch-action:manipulation;
+  }
+  .weekpick select:focus{outline:2px solid var(--gold); outline-offset:1px;}
+  .weekpick::after{
+    content:""; position:absolute; right:14px; top:50%; width:8px; height:8px;
+    border-right:2px solid var(--muted); border-bottom:2px solid var(--muted);
+    transform:translateY(-70%) rotate(45deg); pointer-events:none;
+  }
   .issuechips{display:flex; gap:7px; overflow-x:auto; padding:2px 2px 8px; scrollbar-width:none;}
   .issuechips::-webkit-scrollbar{display:none;}
   .ichip{
@@ -227,6 +252,13 @@
         <h2>발행 호수</h2>
         <span id="issueCount" style="font-size:11.5px;color:var(--muted)"></span>
       </div>
+      <div class="weekbar" id="weekBar" hidden>
+        <button class="weeknav" id="weekPrev" type="button" aria-label="이전 주 (더 오래된 주)" title="이전 주">‹</button>
+        <div class="weekpick">
+          <select id="weekSelect" aria-label="발행 주차 선택"></select>
+        </div>
+        <button class="weeknav" id="weekNext" type="button" aria-label="다음 주 (더 최근 주)" title="다음 주">›</button>
+      </div>
       <div class="issuechips" id="issueChips"></div>
 
       <div class="pagebar">
@@ -296,6 +328,9 @@
   var state = {
     data: window.initialData || null,
     issueId: null,
+    weekKey: null,
+    weeks: [],
+    weekLastIssue: {},
     page: 1,
     zoom: false,
     pagesCache: {},
@@ -328,40 +363,175 @@
   /* ---------------- data ---------------- */
   function boot(){
     if (state.data) { renderIssues(); return; }
+    /* initialData가 없으면 catalog.json을 불러온다 */
     api("./catalog.json").then(function(d){ state.data = d; renderIssues(); })
       .catch(function(){ $("issueChips").innerHTML = '<div class="empty">신문을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</div>'; });
   }
 
   function issues(){ return (state.data && state.data.issues) || []; }
 
-  function renderIssues(){
+  /* ---------------- week grouping (Mon~Sun, automatic from catalog date) ---------------- */
+  function pad2(n){ return ("0" + n).slice(-2); }
+  function parseISODate(iso){
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+    if (!m) return null;
+    return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+  }
+  function weekKeyOf(iso){
+    var d = parseISODate(iso);
+    if (!d) return null;
+    var back = (d.getDay() + 6) % 7; /* 월요일이 주의 시작 */
+    d.setDate(d.getDate() - back);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function weekRangeLabel(key){
+    var mon = parseISODate(key);
+    var sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+    return key.slice(0, 4) + "." + key.slice(5, 7) + "." + key.slice(8, 10) +
+      " ~ " + pad2(sun.getMonth() + 1) + "." + pad2(sun.getDate());
+  }
+  function buildWeeks(list){
+    var map = {}, keys = [];
+    list.forEach(function(it){
+      var k = weekKeyOf(it.date);
+      if (!k) return;
+      if (!map[k]) { map[k] = []; keys.push(k); }
+      map[k].push(it);
+    });
+    keys.sort().reverse(); /* 최신 주가 먼저 */
+    return keys.map(function(k, i){
+      var its = map[k].slice().sort(function(a, b){
+        if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+        return (a.no || 0) - (b.no || 0);
+      });
+      return {key: k, issues: its, latest: i === 0};
+    });
+  }
+  function findWeek(key){
+    for (var i = 0; i < state.weeks.length; i++) if (state.weeks[i].key === key) return state.weeks[i];
+    return null;
+  }
+  function weekIndexOf(key){
+    for (var i = 0; i < state.weeks.length; i++) if (state.weeks[i].key === key) return i;
+    return -1;
+  }
+  function issueById(id){
     var list = issues();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+  function inWeek(w, id){
+    if (!w) return false;
+    for (var i = 0; i < w.issues.length; i++) if (w.issues[i].id === id) return true;
+    return false;
+  }
+
+  function renderWeekBar(){
+    var bar = $("weekBar"), sel = $("weekSelect");
+    var idx = weekIndexOf(state.weekKey);
+    if (!state.weeks.length){ bar.hidden = true; return; }
+    bar.hidden = false;
+    sel.innerHTML = "";
+    state.weeks.forEach(function(w){
+      var o = document.createElement("option");
+      o.value = w.key;
+      o.textContent = weekRangeLabel(w.key) + " (" + w.issues.length + "호" + (w.latest ? " · 최신" : "") + ")";
+      sel.appendChild(o);
+    });
+    sel.value = state.weekKey || "";
+    /* 목록은 최신 → 오래된 순: ‹ 는 더 오래된 주, › 는 더 최근 주 */
+    $("weekPrev").disabled = (idx < 0 || idx >= state.weeks.length - 1);
+    $("weekNext").disabled = (idx <= 0);
+  }
+
+  function renderChips(){
     var box = $("issueChips");
     box.innerHTML = "";
-    $("issueCount").textContent = list.length ? list.length + "호" : "";
-    if (!list.length){
-      box.innerHTML = '<div class="empty">아직 발행된 신문이 없어요.</div>';
-      return;
-    }
-    list.forEach(function(it){
+    var w = findWeek(state.weekKey);
+    var total = issues().length;
+    $("issueCount").textContent = w ? ("이 주 " + w.issues.length + "호 · 전체 " + total + "호") : (total ? total + "호" : "");
+    if (!w) return;
+    w.issues.forEach(function(it){
       var b = document.createElement("button");
+      b.type = "button";
       b.className = "ichip" + (it.id === state.issueId ? " on" : "");
+      b.setAttribute("data-id", it.id);
+      b.setAttribute("aria-pressed", it.id === state.issueId ? "true" : "false");
       b.innerHTML = "<b>NO." + it.no + "</b>" + it.short_label;
       b.addEventListener("click", function(){ selectIssue(it.id); });
       box.appendChild(b);
     });
-    var want = state.issueId || (state.data.latest_issue || list[list.length-1].id);
-    if (!state.issueId) selectIssue(want);
   }
+
+  function selectWeek(key){
+    var w = findWeek(key);
+    if (!w) return;
+    var prev = findWeek(state.weekKey);
+    if (prev && state.issueId && inWeek(prev, state.issueId)) state.weekLastIssue[prev.key] = state.issueId;
+    state.weekKey = key;
+    var want = null;
+    var last = state.weekLastIssue[key];
+    if (last && inWeek(w, last)) want = last;
+    else want = w.issues[w.issues.length - 1].id; /* 그 주의 가장 최근 호 */
+    renderWeekBar();
+    renderChips();
+    selectIssue(want);
+  }
+
+  function stepWeek(delta){
+    var idx = weekIndexOf(state.weekKey);
+    if (idx < 0) return;
+    var next = idx + delta; /* +1 = 더 오래된 주, -1 = 더 최근 주 */
+    if (next < 0 || next >= state.weeks.length) return;
+    selectWeek(state.weeks[next].key);
+  }
+
+  function renderIssues(){
+    var list = issues();
+    var box = $("issueChips");
+    box.innerHTML = "";
+    state.weeks = buildWeeks(list);
+    if (!list.length || !state.weeks.length){
+      $("issueCount").textContent = "";
+      $("weekBar").hidden = true;
+      box.innerHTML = '<div class="empty">아직 발행된 신문이 없어요.</div>';
+      return;
+    }
+    var latestMeta = issueById(state.data && state.data.latest_issue);
+    var defaultWeek = (latestMeta && weekKeyOf(latestMeta.date)) || state.weeks[0].key;
+    if (!findWeek(state.weekKey)) state.weekKey = defaultWeek;
+    renderWeekBar();
+    renderChips();
+    if (!state.issueId) {
+      var want = (latestMeta && inWeek(findWeek(state.weekKey), latestMeta.id)) ? latestMeta.id :
+        findWeek(state.weekKey).issues[findWeek(state.weekKey).issues.length - 1].id;
+      selectIssue(want);
+    }
+  }
+
+  $("weekPrev").addEventListener("click", function(){ stepWeek(1); });
+  $("weekNext").addEventListener("click", function(){ stepWeek(-1); });
+  $("weekSelect").addEventListener("change", function(){ selectWeek(this.value); });
 
   /* ---------------- issue render ---------------- */
   function selectIssue(id){
+    var meta = issueById(id) || {};
+    if (meta.id){
+      var wk = weekKeyOf(meta.date);
+      if (wk && wk !== state.weekKey && findWeek(wk)){
+        state.weekKey = wk;
+        renderWeekBar();
+        renderChips();
+      }
+      if (state.weekKey) state.weekLastIssue[state.weekKey] = id;
+    }
     state.issueId = id;
     $("dlRow").innerHTML = "";
-    Array.prototype.forEach.call(document.querySelectorAll(".ichip"), function(c, i){
-      c.classList.toggle("on", issues()[i] && issues()[i].id === id);
+    Array.prototype.forEach.call(document.querySelectorAll(".ichip"), function(c){
+      var on = c.getAttribute("data-id") === id;
+      c.classList.toggle("on", on);
+      c.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    var meta = issues().filter(function(x){ return x.id === id; })[0] || {};
     $("paperHint").innerHTML = meta.headline ? ("<b>오늘의 기사</b> " + meta.headline) : "";
     renderPdfLinks(meta);
 
