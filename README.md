@@ -3,8 +3,8 @@
 이안이가 매주 일요일 아침 한 장씩 읽는 키즈 신문 **「이안이의 하루한장 신문」**(NO.1~현재)을
 서버 없이 **GitHub Pages**에서 바로 펼쳐 볼 수 있게 만든 정적 웹 버전입니다.
 
-- 배포 주소: https://js-study626.github.io/ian-onepage-news/
-- 저장소: https://github.com/js-study626/ian-onepage-news
+- 배포 주소: https://js-study626.github.io/Ian-news/
+- 저장소: https://github.com/js-study626/Ian-news
 
 ## 무엇이 들어 있나
 
